@@ -1,0 +1,159 @@
+# Server security report
+
+A daily security and resource report for an Ubuntu server. A cron job runs the audit, builds an HTML report, and sends it by email through the Resend API.
+
+## Files
+
+| File (this folder) | Installed as | Purpose |
+|---|---|---|
+| `audit.sh` | `/usr/local/sbin/security-check.sh` | The audit. Read-only, prints a text table or HTML. |
+| `security-report.sh` | `/usr/local/sbin/security-report.sh` | Cron wrapper: runs the audit with `--quiet --html` and emails the result. |
+| `update-security.sh` | (stays here) | Installs the two files above into `/usr/local/sbin`. |
+| `setup-security.sh` | (stays here) | First-time setup: env file, install, cron, logrotate, test. |
+| `install.sh` | (stays here) | Unattended installer for server creation (user-data, Docker, VM). Runs `setup-security.sh`. |
+| (not in this folder) | `/etc/security-report.env` | Secrets and addresses for the email. Root-only. |
+| (not in this folder) | `/etc/cron.d/security-check` | The schedule. |
+
+Flow: cron (06:00) -> `security-report.sh` -> `security-check.sh --quiet --html` -> Resend API -> email. Output and errors go to `/var/log/security-report.log`.
+
+## Install at server creation (cloud-init, user-data, Docker, VM image)
+
+`install.sh` runs with no terminal and no questions. It installs the packages (it waits for apt locks), gets the scripts (from its own folder, or from a GitHub tarball), and runs `setup-security.sh --no-test`. Log: `/var/log/security-install.log`.
+
+```bash
+#!/bin/bash
+# EC2 / droplet / VM user-data
+export RESEND_API_KEY=re_xxx MAIL_FROM="Security <sec@example.com>" MAIL_TO=you@example.com
+export HR_REPO=OWNER/REPO HR_REF=v1.0.0 HR_SHA256=<sha256 of the tarball>     # pin it for production
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/v1.0.0/install.sh | bash
+```
+
+Options: `HR_TIME` (run time), `HR_TEST=1` (test email), `HR_REPO` (`owner/repo`, mandatory unless `HR_SOURCE_URL` is set), `HR_REF`, `HR_TOKEN` (private repo), `HR_SOURCE_URL` (own tarball), `HR_SHA256`. The three variables `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` are mandatory: set them as secrets or env vars of your platform. If one is missing, the script stops with an error. `HR_SHA256` is the hash of the tarball you download. GitHub makes its tarballs on demand, and the hash can change, so for strict checks host your own tarball (`HR_SOURCE_URL`). The script stops if `apt` or the download fails. If `HR_REPO` is private, set `HR_TOKEN` (the raw `install.sh` URL then needs the token too). User-data can be read from the cloud metadata service, so use a Resend key made for this server. In a Docker image, cron only runs if the container runs it.
+
+## Set up by hand on a server
+
+For automation, use `install.sh` above. By hand: copy this folder to the server and run
+
+```bash
+sudo bash setup-security.sh --install-packages            # asks for key, from, to; --time 07:30 to change the hour
+sudo RESEND_API_KEY=re_... MAIL_FROM="Name <a@b.com>" MAIL_TO=you@example.com bash setup-security.sh --install-packages --test   # no prompts
+```
+
+It validates the input, writes `/etc/security-report.env` (mode 600, values quoted with `%q`), runs `update-security.sh`, writes `/etc/cron.d/security-check` and a weekly logrotate rule, and can send a test email. Existing env and cron files are backed up to `/usr/local/sbin/backup` first; `--keep-env` leaves the env file alone. The manual steps below do the same thing.
+
+```bash
+# 1. Packages (jq and curl for the email, sysstat for the 24-hour usage section)
+sudo apt install -y jq curl sysstat
+sudo sed -i 's/^ENABLED="false"/ENABLED="true"/' /etc/default/sysstat
+sudo systemctl enable --now sysstat
+
+# 2. Secrets: /etc/security-report.env (sourced by bash, keep the quotes)
+sudo tee /etc/security-report.env >/dev/null <<'EOF'
+RESEND_API_KEY="re_xxxxxxxxxxxxxxxxxxxxxxxx"
+MAIL_FROM="Security Report <security@yourdomain.com>"
+MAIL_TO="you@example.com"
+EOF
+sudo chown root:root /etc/security-report.env && sudo chmod 600 /etc/security-report.env
+
+# 3. Install the scripts (run from this folder)
+sudo bash update-security.sh --dry-run     # preview
+sudo bash update-security.sh               # install
+
+# 4. Schedule
+echo '0 6 * * * root /usr/local/sbin/security-report.sh >> /var/log/security-report.log 2>&1' | sudo tee /etc/cron.d/security-check
+sudo chmod 644 /etc/cron.d/security-check
+
+# 5. Test (sends a real email)
+sudo /usr/local/sbin/security-report.sh
+cat /var/log/security-report.log           # expect: mail sent (HTTP 200)
+```
+
+Resend notes:
+- `RESEND_API_KEY`: an API key with "Sending access".
+- `MAIL_FROM`: its domain must be verified in Resend. Without one, only `onboarding@resend.dev` works, and only to your own account email.
+- `MAIL_TO`: one address (the payload sends `to:[$to]`).
+- Use a separate API key per server so one can be revoked on its own.
+- Failures show in the log as `mail FAILED (HTTP 4xx)` with the Resend message (401 wrong key, 403/422 unverified sender domain).
+
+## Updating later
+
+Edit `audit.sh` or `security-report.sh` here, then:
+
+```bash
+sudo bash update-security.sh               # both
+sudo bash update-security.sh --only check  # only the audit (or: report)
+sudo bash update-security.sh --dry-run
+```
+
+For each file it checks the syntax, skips unchanged files, backs up the installed copy to `/usr/local/sbin/backup/<name>.<timestamp>` (root-only), and installs it as `root:root`, mode 700, through a temp file. The files here are run by root from cron, so keep this folder writable only by trusted users.
+
+## audit.sh
+
+```
+sudo bash audit.sh                     # text table, all four parts
+sudo bash audit.sh --html              # HTML email body
+sudo bash audit.sh --quiet             # only WARN and FAIL (INFO and OK hidden)
+sudo bash audit.sh --only audit,vuln   # choose parts: audit, vuln, malware, usage
+sudo bash audit.sh --quick             # skip slow checks (package verify, modules)
+sudo bash audit.sh --days 14           # "recent change" window (default 7)
+sudo bash audit.sh --app /srv/myapp    # also run npm audit
+sudo bash audit.sh --trivy | --lynis | --clamav [--full] | --rkhunter | --chkrootkit
+```
+
+Exit code: 0 = no FAIL, 2 = at least one FAIL. Run as root.
+
+Parts:
+- **audit**: SSH settings, listening ports, ufw, Docker, Tailscale, automatic updates, accounts, sensitive files, fail2ban, clock.
+- **vuln**: OS support, pending security updates, kernel and reboot, CPU vulnerabilities, services using old libraries, risky packages, SSH crypto, sysctl hardening, file permissions, failed SSH logins (`--days`).
+- **malware**: rootkit hooks, suspicious processes and connections, SSH keys and logins, cron/systemd/shell persistence, temp directories, system file integrity.
+- **usage**: resource history for the last 24 hours (below), disk space and inodes, memory and top processes now, Docker container stats.
+
+### Resource usage section
+
+Source: `sysstat` (`sadf`), which samples every 10 minutes from `/etc/cron.d/sysstat`. Values are 10-minute averages, so shorter spikes do not show as peaks. Times are UTC. The window starts at the top of the hour 23 hours ago.
+
+Metrics:
+- CPU busy, I/O wait, steal
+- memory used (without cache)
+- 5-minute load (compared with CPU count)
+- network in/out on the default-route interface
+- disk read/write
+- swap if present
+
+The HTML table shows average, peak with time, latest, a 24-hour total for the KB/s metrics, and 24 hourly bars.
+
+Warnings:
+
+| Condition | Warns when |
+|---|---|
+| CPU busy | average above 70%, or peak above 90% |
+| I/O wait | average above 10% |
+| CPU steal | average above 10% (host overloaded) |
+| Memory used | peak above 90% |
+| Load (5 min) | peak above 2 x CPU count |
+| Swap used | peak above 50% |
+| Disk or inodes | 85% or more WARN, 95% or more FAIL (inodes: WARN only) |
+| Samples | fewer than 120 in 24 hours |
+| No data | no sysstat files found |
+
+With `--quiet` the text output shows only the usage warnings. The HTML email always includes the usage table.
+
+## How the output is built
+
+Every check writes a row (`STATUS<TAB>SECTION<TAB>MESSAGE`) to a temp file. Statuses: OK, INFO, WARN, FAIL, and D for indented detail lines. A renderer prints the rows at the end:
+- `render()`: boxed text table. Non-ASCII bytes become `?` (mawk counts bytes).
+- `render_html()`: inline-styled HTML (mail clients drop `<style>`), status always written as text, plus the usage table. It ends with a hidden comment `<!-- Summary: ... -->`, which the wrapper reads for the email subject.
+
+A section that writes no row gets an INFO row saying so.
+
+## Things to know
+
+- The checks assume an Ubuntu droplet with ufw, Tailscale, Docker and the DigitalOcean firewall. On other servers expect FAIL or WARN for missing Tailscale or ufw; remove or adapt those checks.
+- `NOPASSWD` in `/etc/sudoers.d/90-cloud-init-users` is INFO (normal on cloud images). Any other `NOPASSWD` rule is WARN.
+- CPU "vulnerable" lines are reported as WARN; a VM cannot fix them.
+- A clean result does not prove the server is clean. A root-level attacker can hide from these checks.
+- Tested here as a normal user and against a sandbox install path. The full run as root and the live email were run on the first server only by the owner.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
