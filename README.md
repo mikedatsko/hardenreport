@@ -5,7 +5,7 @@ A daily security and resource report for an Ubuntu server. A cron job runs the a
 ## Getting started
 
 1. Set three mandatory variables: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO`.
-   Option C also needs `ADMIN_SSH_KEY`.
+   Option C can also take `ADMIN_SSH_KEY`. Without it, the keys of the logged-in user are copied.
    If one is missing, the installer stops with an error before it changes anything.
 2. Run the installer as root. Choose one way:
 
@@ -46,15 +46,16 @@ service, so use a Resend key made for this server.
 **C. By hand, with the full server setup (A + init)**
 
 Use this when you log in to a new server with SSH and want the whole setup in one
-command: upgrade, admin user, SSH hardening, firewall, fail2ban, and the report.
+command. If you do not set `ADMIN_SSH_KEY`, the script copies the keys from `authorized_keys`
+of the user who runs it (root, or the `sudo` user) to the admin user, so you log in with the same key: upgrade, admin user, SSH hardening, firewall, fail2ban, and the report.
 Run it as root (or with `sudo -E`). It uses `init-server.sh`, which calls `install.sh`
 at the end, so you do not run A as well.
 
 ```bash
-export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'
 export RESEND_API_KEY='re_xxxxxxxx'
 export MAIL_FROM='Security Report <security@example.com>'
 export MAIL_TO='you@example.com'
+# export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'     # default: copy the keys of the logged-in user
 # export ADMIN_USER='ubuntu'                                # admin user to create
 # export SSH_ALLOW_FROM='203.0.113.10/32'                   # default: any address, rate-limited
 # export TAILSCALE_AUTH_KEY='tskey-auth-xxxx'
@@ -123,7 +124,7 @@ then calls `install.sh`. It is for VMs and instances (EC2, droplet), not contain
 
 1. checks the settings and stops before any change if one is wrong;
 2. runs `apt update` and `full-upgrade`, and installs the base packages;
-3. creates the admin user (default `ubuntu`) with your SSH key and `sudo`;
+3. creates the admin user (default `ubuntu`) with your SSH key (or the keys of the logged-in user) and `sudo`;
 4. removes legacy packages and sets kernel hardening (`/etc/sysctl.d/99-hardening.conf`);
 5. sets up fail2ban for SSH and unattended-upgrades;
 6. joins Tailscale (only if `TAILSCALE_AUTH_KEY` is set);
@@ -138,10 +139,10 @@ Steps 7 and 8 come last, so a failed step cannot lock you out. Use this as user-
 #!/bin/bash
 set -euo pipefail
 
-export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'
 export RESEND_API_KEY='re_xxxxxxxx'
 export MAIL_FROM='Security Report <security@example.com>'
 export MAIL_TO='you@example.com'
+# export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'   # default: copy existing authorized_keys
 # export ADMIN_USER='ubuntu'
 # export SSH_ALLOW_FROM='203.0.113.10/32,198.51.100.0/24'   # default: any address, rate-limited
 # export TAILSCALE_AUTH_KEY='tskey-auth-xxxx'
@@ -152,7 +153,7 @@ curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/init-s
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `ADMIN_SSH_KEY` | yes | none | Public key(s) for the admin user, one per line. Checked with `ssh-keygen`. |
+| `ADMIN_SSH_KEY` | no | copied from the logged-in user | Public key(s) for the admin user, one per line. Checked with `ssh-keygen`. If not set, see "Keys" below. |
 | `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` | yes, if `INSTALL_REPORT=1` | none | See "Environment variables". |
 | `ADMIN_USER` | no | `ubuntu` | Admin user name. It is the only user allowed to use SSH. |
 | `ADMIN_SUDO_NOPASSWD` | no | `1` | `1` = sudo without password (the audit shows a WARN). `0` = sudo asks for a password. |
@@ -162,6 +163,12 @@ curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/init-s
 | `INSTALL_REPORT` | no | `1` | `0` = do not install the security report. |
 | `REBOOT_IF_REQUIRED` | no | `1` | `0` = never reboot automatically. |
 | `HR_REPO`, `HR_REF`, `HR_TOKEN`, ... | no | see above | Passed to `install.sh`. |
+
+Keys: if `ADMIN_SSH_KEY` is not set, the script reads `authorized_keys` of the `sudo` user, then of
+root, then of the admin user, and uses the first file that has a usable key. It copies only
+the public keys, never other files from `.ssh` (private keys, `known_hosts`). Keys with options
+(for example `command="..."`, which some images put in root's file) are skipped, because they
+would block the login. If no key is found, the script stops before it changes anything.
 
 Notes:
 - Root login and password login are off after this script. Test the key before you close

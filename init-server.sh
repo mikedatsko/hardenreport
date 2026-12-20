@@ -14,7 +14,9 @@
 #  10. reboots if the upgrade needs it
 #
 # Settings (environment variables):
-#   ADMIN_SSH_KEY         MANDATORY  public key(s) for the admin user (one per line)
+#   ADMIN_SSH_KEY         optional   public key(s) for the admin user (one per line). If not set, the keys
+#                                    in authorized_keys of the sudo user, root, or the admin user are copied
+#                                    (plain keys only). The script stops if none is found.
 #   RESEND_API_KEY        MANDATORY* Resend API key       (* only when INSTALL_REPORT=1)
 #   MAIL_FROM             MANDATORY* e.g. "Security Report <security@example.com>"
 #   MAIL_TO               MANDATORY* one address
@@ -31,7 +33,7 @@
 # Example (user-data):
 #   #!/bin/bash
 #   set -euo pipefail
-#   export ADMIN_SSH_KEY='ssh-ed25519 AAAA... me@laptop'
+#   # export ADMIN_SSH_KEY='ssh-ed25519 AAAA... me@laptop'   # optional: root's keys are copied if not set
 #   export RESEND_API_KEY='re_xxx' MAIL_FROM='Security <sec@example.com>' MAIL_TO='me@example.com'
 #   curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/REF/init-server.sh | bash
 #
@@ -72,7 +74,6 @@ if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -cq; th
 fi
 
 missing=()
-[ -n "$ADMIN_SSH_KEY" ] || missing+=(ADMIN_SSH_KEY)
 if [ "$INSTALL_REPORT" = 1 ]; then
   for v in RESEND_API_KEY MAIL_FROM MAIL_TO; do [ -n "${!v}" ] || missing+=("$v"); done
 fi
@@ -93,19 +94,50 @@ if [ -n "$SSH_ALLOW_FROM" ]; then
   done
 fi
 
-# Validate every SSH key with ssh-keygen (installed with openssh-client; installed below if missing)
+# SSH keys for the admin user. ssh-keygen validates them (installed below if missing).
 command -v ssh-keygen >/dev/null 2>&1 || { apt-get -o DPkg::Lock::Timeout=300 -y -qq install openssh-client >/dev/null || die "cannot install openssh-client"; }
-KEYS=()
 KT=$(mktemp); trap 'rm -f "$KT"' EXIT
-while IFS= read -r line; do
-  line=${line%$'\r'}
-  [ -z "${line//[[:space:]]/}" ] && continue
-  [[ "$line" == \#* ]] && continue
-  printf '%s\n' "$line" > "$KT"
-  ssh-keygen -l -f "$KT" >/dev/null 2>&1 || die "ADMIN_SSH_KEY has a line that is not a valid public key"
-  KEYS+=("$line")
-done <<< "$ADMIN_SSH_KEY"
+is_pubkey() { printf '%s\n' "$1" > "$KT"; ssh-keygen -l -f "$KT" >/dev/null 2>&1; }
+KEYS=(); KEY_SOURCE=""
+
+# collect_keys TEXT MODE: fills KEYS. MODE strict = a bad line stops the script;
+# MODE loose = bad lines and keys with options (command=..., from=...) are skipped.
+collect_keys() {
+  local line
+  KEYS=()
+  while IFS= read -r line; do
+    line=${line%$'\r'}; line=${line#"${line%%[![:space:]]*}"}
+    [ -z "$line" ] && continue
+    [[ "$line" == \#* ]] && continue
+    if [[ "$line" =~ ^(ssh-|ecdsa-|sk-) ]] && is_pubkey "$line"; then KEYS+=("$line")
+    elif [ "$2" = strict ]; then die "ADMIN_SSH_KEY has a line that is not a valid public key"
+    else echo "Skipped a line (not a plain public key, or it has options such as command=)."; fi
+  done <<< "$1"
+}
+
+if [ -n "$ADMIN_SSH_KEY" ]; then
+  collect_keys "$ADMIN_SSH_KEY" strict; KEY_SOURCE="ADMIN_SSH_KEY"
+else
+  # No key given: reuse the keys of the user who runs this script (root, or the sudo user),
+  # then the admin user's own file. Only authorized_keys is read; nothing else from .ssh is copied.
+  CANDIDATES=()
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    h=$(getent passwd "$SUDO_USER" | cut -d: -f6); [ -n "$h" ] && CANDIDATES+=("$h/.ssh/authorized_keys")
+  fi
+  CANDIDATES+=(/root/.ssh/authorized_keys)
+  if id "$ADMIN_USER" >/dev/null 2>&1; then
+    h=$(getent passwd "$ADMIN_USER" | cut -d: -f6); [ -n "$h" ] && CANDIDATES+=("$h/.ssh/authorized_keys")
+  fi
+  for f in "${CANDIDATES[@]}"; do
+    [ -r "$f" ] || continue
+    collect_keys "$(cat "$f")" loose
+    if [ "${#KEYS[@]}" -gt 0 ]; then KEY_SOURCE=$f; break; fi
+  done
+  [ "${#KEYS[@]}" -gt 0 ] || die "ADMIN_SSH_KEY is not set and no usable key was found in: ${CANDIDATES[*]}. Set ADMIN_SSH_KEY."
+fi
 [ "${#KEYS[@]}" -gt 0 ] || die "ADMIN_SSH_KEY has no key"
+for k in "${KEYS[@]}"; do printf '%s\n' "$k" > "$KT"; echo "Key: $(ssh-keygen -l -f "$KT" | awk '{print $1, $2, $NF}')"; done
+echo "Keys taken from: $KEY_SOURCE"
 echo "Settings OK: user=$ADMIN_USER, ${#KEYS[@]} key(s), ssh from=${SSH_ALLOW_FROM:-any (rate-limited)}, report=$INSTALL_REPORT"
 
 # ---------------------------------------------------------------- 2. packages
