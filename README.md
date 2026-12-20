@@ -5,6 +5,7 @@ A daily security and resource report for an Ubuntu server. A cron job runs the a
 ## Getting started
 
 1. Set three mandatory variables: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO`.
+   Option C also needs `ADMIN_SSH_KEY`.
    If one is missing, the installer stops with an error before it changes anything.
 2. Run the installer as root. Choose one way:
 
@@ -42,6 +43,30 @@ The script needs no `sudo` (user-data runs as root). The install log is in
 `/var/log/cloud-init-output.log`. User-data can be read from the cloud metadata
 service, so use a Resend key made for this server.
 
+**C. By hand, with the full server setup (A + init)**
+
+Use this when you log in to a new server with SSH and want the whole setup in one
+command: upgrade, admin user, SSH hardening, firewall, fail2ban, and the report.
+Run it as root (or with `sudo -E`). It uses `init-server.sh`, which calls `install.sh`
+at the end, so you do not run A as well.
+
+```bash
+export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'
+export RESEND_API_KEY='re_xxxxxxxx'
+export MAIL_FROM='Security Report <security@example.com>'
+export MAIL_TO='you@example.com'
+# export ADMIN_USER='ubuntu'                                # admin user to create
+# export SSH_ALLOW_FROM='203.0.113.10/32'                   # default: any address, rate-limited
+# export TAILSCALE_AUTH_KEY='tskey-auth-xxxx'
+curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/init-server.sh | sudo -E bash
+```
+
+Before you close the SSH session, open a second terminal and test the new login:
+`ssh ADMIN_USER@server`. After this script, root login and password login are off.
+The server may reboot 1 minute after the script ends, if the upgrade needs it
+(`REBOOT_IF_REQUIRED=0` stops that). All options are in "Full server setup at first
+boot" below.
+
 3. Check that it works. This sends a real email:
 ```bash
 sudo /usr/local/sbin/security-report.sh
@@ -70,6 +95,7 @@ For all options (private repo, pinned version, test email at install), see the n
 | `security-report.sh` | `/usr/local/sbin/security-report.sh` | Cron wrapper: runs the audit with `--quiet --html` and emails the result. |
 | `update-security.sh` | (stays here) | Installs the two files above into `/usr/local/sbin`. |
 | `setup-security.sh` | (stays here) | First-time setup: env file, install, cron, logrotate, test. |
+| `init-server.sh` | (stays here) | First-boot server setup: upgrade, admin user, SSH, firewall, fail2ban, then the report. |
 | `install.sh` | (stays here) | Unattended installer for server creation (user-data, Docker, VM). Runs `setup-security.sh`. |
 | (not in this folder) | `/etc/security-report.env` | Secrets and addresses for the email. Root-only. |
 | (not in this folder) | `/etc/cron.d/security-check` | The schedule. |
@@ -89,6 +115,62 @@ curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/v1.0.0/install.sh | bash
 ```
 
 Options: `HR_TIME` (run time), `HR_TEST=1` (test email), `HR_REPO` (`owner/repo`, default `mikedatsko/hardenreport`), `HR_REF`, `HR_TOKEN` (private repo), `HR_SOURCE_URL` (own tarball), `HR_SHA256`. The three variables `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` are mandatory: set them as secrets or env vars of your platform. If one is missing, the script stops with an error. `HR_SHA256` is the hash of the tarball you download. GitHub makes its tarballs on demand, and the hash can change, so for strict checks host your own tarball (`HR_SOURCE_URL`). The script stops if `apt` or the download fails. If `HR_REPO` is private, set `HR_TOKEN` (the raw `install.sh` URL then needs the token too). User-data can be read from the cloud metadata service, so use a Resend key made for this server. In a Docker image, cron only runs if the container runs it.
+
+## Full server setup at first boot (`init-server.sh`)
+
+`install.sh` installs only the report. `init-server.sh` prepares the whole server and
+then calls `install.sh`. It is for VMs and instances (EC2, droplet), not containers. It:
+
+1. checks the settings and stops before any change if one is wrong;
+2. runs `apt update` and `full-upgrade`, and installs the base packages;
+3. creates the admin user (default `ubuntu`) with your SSH key and `sudo`;
+4. removes legacy packages and sets kernel hardening (`/etc/sysctl.d/99-hardening.conf`);
+5. sets up fail2ban for SSH and unattended-upgrades;
+6. joins Tailscale (only if `TAILSCALE_AUTH_KEY` is set);
+7. hardens SSH: no root login, no passwords, `AllowUsers` (checked with `sshd -t`, undone on error);
+8. enables ufw: deny incoming, SSH allowed;
+9. installs the security report;
+10. reboots after 1 minute if the upgrade needs it.
+
+Steps 7 and 8 come last, so a failed step cannot lock you out. Use this as user-data:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+export ADMIN_SSH_KEY='ssh-ed25519 AAAA... you@laptop'
+export RESEND_API_KEY='re_xxxxxxxx'
+export MAIL_FROM='Security Report <security@example.com>'
+export MAIL_TO='you@example.com'
+# export ADMIN_USER='ubuntu'
+# export SSH_ALLOW_FROM='203.0.113.10/32,198.51.100.0/24'   # default: any address, rate-limited
+# export TAILSCALE_AUTH_KEY='tskey-auth-xxxx'
+# export HR_REF='v1.0.0'                                    # pin a tag or commit
+
+curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/init-server.sh | bash
+```
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ADMIN_SSH_KEY` | yes | none | Public key(s) for the admin user, one per line. Checked with `ssh-keygen`. |
+| `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` | yes, if `INSTALL_REPORT=1` | none | See "Environment variables". |
+| `ADMIN_USER` | no | `ubuntu` | Admin user name. It is the only user allowed to use SSH. |
+| `ADMIN_SUDO_NOPASSWD` | no | `1` | `1` = sudo without password (the audit shows a WARN). `0` = sudo asks for a password. |
+| `ADMIN_PASSWORD_HASH` | yes, if `ADMIN_SUDO_NOPASSWD=0` | none | Crypt hash, from `mkpasswd -m sha-512`. |
+| `SSH_ALLOW_FROM` | no | empty | Comma list of CIDRs that can reach SSH. Empty = any address, rate-limited with `ufw limit`. |
+| `TAILSCALE_AUTH_KEY` | no | none | Installs Tailscale, joins it, and allows all traffic on `tailscale0`. |
+| `INSTALL_REPORT` | no | `1` | `0` = do not install the security report. |
+| `REBOOT_IF_REQUIRED` | no | `1` | `0` = never reboot automatically. |
+| `HR_REPO`, `HR_REF`, `HR_TOKEN`, ... | no | see above | Passed to `install.sh`. |
+
+Notes:
+- Root login and password login are off after this script. Test the key before you close
+  the console: `ssh ADMIN_USER@server`.
+- With the default `SSH_ALLOW_FROM`, SSH is open to the internet (rate-limited). The audit
+  then shows a WARN ("port 22 is bound publicly but ufw has no public allow rule"). With
+  `SSH_ALLOW_FROM` or Tailscale, SSH is not open to everyone.
+- Log: `/var/log/server-init.log`. The report install log is `/var/log/security-install.log`.
+- The Tailscale install runs the official script from `tailscale.com`.
 
 ## Environment variables
 
