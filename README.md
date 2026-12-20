@@ -4,11 +4,44 @@ A daily security and resource report for an Ubuntu server. A cron job runs the a
 
 ## Getting started
 
-1. Set three mandatory variables as secrets or env vars of your platform: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO`.
-2. Run the installer as root (in the server user-data, or by hand):
+1. Set three mandatory variables: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO`.
+   If one is missing, the installer stops with an error before it changes anything.
+2. Run the installer as root. Choose one way:
+
+**A. By hand, on a running server**
+
 ```bash
+export RESEND_API_KEY='re_xxxxxxxx'
+export MAIL_FROM='Security Report <security@example.com>'
+export MAIL_TO='you@example.com'
 curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/install.sh | sudo -E bash
 ```
+
+**B. At instance creation (user-data)**
+
+Paste this script in the "user data" field of EC2, DigitalOcean, or any cloud with
+cloud-init. It runs once, as root, on first boot. Put the real values in your
+platform secrets or template variables, not in a file in git.
+
+```bash
+#!/bin/bash
+set -euo pipefail
+
+export RESEND_API_KEY='re_xxxxxxxx'
+export MAIL_FROM='Security Report <security@example.com>'
+export MAIL_TO='you@example.com'
+# export HR_TIME='06:00'      # daily run time, server time
+# export HR_TEST=1            # send a test email at the end
+# export HR_REF='v1.0.0'      # pin a tag or commit for repeatable installs
+
+curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/install.sh | bash
+```
+
+The script needs no `sudo` (user-data runs as root). The install log is in
+`/var/log/security-install.log`, and cloud-init keeps its own output in
+`/var/log/cloud-init-output.log`. User-data can be read from the cloud metadata
+service, so use a Resend key made for this server.
+
 3. Check that it works. This sends a real email:
 ```bash
 sudo /usr/local/sbin/security-report.sh
