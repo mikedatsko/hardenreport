@@ -12,7 +12,7 @@
 #   MAIL_TO          MANDATORY   one address
 #   HR_TIME          optional   daily run time HH:MM, server time (default 06:00)
 #   HR_TEST          optional   1 = send a test email at the end (default 0)
-#   HR_REPO          GitHub "owner/repo"; mandatory unless HR_SOURCE_URL is set or the scripts are next to install.sh
+#   HR_REPO          optional   GitHub "owner/repo" (default mikedatsko/hardenreport)
 #   HR_REF           optional   branch, tag or commit (default main). Use a tag or commit for repeatable builds.
 #   HR_TOKEN         optional   GitHub token, only for a private repo (read-only, short life)
 #   HR_SOURCE_URL    optional   direct URL of a .tar.gz of this folder; replaces HR_REPO/HR_REF
@@ -49,7 +49,7 @@ echo "install.sh started $(date -u +%FT%TZ)"
 : "${RESEND_API_KEY:=}" "${MAIL_FROM:=}" "${MAIL_TO:=}"
 HR_TIME=${HR_TIME:-06:00}
 HR_TEST=${HR_TEST:-0}
-HR_REPO=${HR_REPO:-}
+HR_REPO=${HR_REPO:-mikedatsko/hardenreport}
 HR_REF=${HR_REF:-main}
 HR_TOKEN=${HR_TOKEN:-}
 HR_SOURCE_URL=${HR_SOURCE_URL:-}
@@ -62,7 +62,7 @@ for v in RESEND_API_KEY MAIL_FROM MAIL_TO; do
   [ -n "${!v}" ] || missing+=("$v")
 done
 [ "${#missing[@]}" -eq 0 ] || die "mandatory variable(s) not set: ${missing[*]}"
-[ -z "$HR_REPO" ] || [[ "$HR_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "HR_REPO must look like owner/repo"
+[[ "$HR_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "HR_REPO must look like owner/repo"
 [[ "$HR_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "HR_REF has characters that are not allowed"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -107,8 +107,6 @@ else
   if [ -n "$HR_SOURCE_URL" ]; then
     URL=$HR_SOURCE_URL
     AUTH=()
-  elif [ -z "$HR_REPO" ]; then
-    die "no source: set HR_REPO (owner/repo) or HR_SOURCE_URL, or put the scripts next to install.sh"
   elif [ -n "$HR_TOKEN" ]; then
     URL="https://api.github.com/repos/$HR_REPO/tarball/$HR_REF"
     AUTH=(-H "Authorization: Bearer $HR_TOKEN" -H "Accept: application/vnd.github+json")

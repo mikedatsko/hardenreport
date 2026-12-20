@@ -2,6 +2,33 @@
 
 A daily security and resource report for an Ubuntu server. A cron job runs the audit, builds an HTML report, and sends it by email through the Resend API.
 
+## Getting started
+
+1. Set three mandatory variables as secrets or env vars of your platform: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO`.
+2. Run the installer as root (in the server user-data, or by hand):
+```bash
+curl -fsSL https://raw.githubusercontent.com/mikedatsko/hardenreport/main/install.sh | sudo -E bash
+```
+3. Check that it works. This sends a real email:
+```bash
+sudo /usr/local/sbin/security-report.sh
+```
+
+Expected output: `<timestamp> mail sent (HTTP 200)`. Check the inbox and the spam folder.
+If it prints `mail FAILED (HTTP 4xx)`, see "Resend notes" below (401 = wrong key,
+403/422 = sender domain not verified).
+
+More checks:
+```bash
+sudo /usr/local/sbin/security-check.sh --quiet     # audit only, no email
+cat /etc/cron.d/security-check                     # the schedule
+systemctl is-active cron                           # must print "active"
+sudo tail -n 20 /var/log/security-report.log       # log of the report runs
+sudo tail -n 50 /var/log/security-install.log      # log of the install
+```
+
+For all options (private repo, pinned version, test email at install), see the next sections.
+
 ## Files
 
 | File (this folder) | Installed as | Purpose |
@@ -28,7 +55,38 @@ export HR_REPO=OWNER/REPO HR_REF=v1.0.0 HR_SHA256=<sha256 of the tarball>     # 
 curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/v1.0.0/install.sh | bash
 ```
 
-Options: `HR_TIME` (run time), `HR_TEST=1` (test email), `HR_REPO` (`owner/repo`, mandatory unless `HR_SOURCE_URL` is set), `HR_REF`, `HR_TOKEN` (private repo), `HR_SOURCE_URL` (own tarball), `HR_SHA256`. The three variables `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` are mandatory: set them as secrets or env vars of your platform. If one is missing, the script stops with an error. `HR_SHA256` is the hash of the tarball you download. GitHub makes its tarballs on demand, and the hash can change, so for strict checks host your own tarball (`HR_SOURCE_URL`). The script stops if `apt` or the download fails. If `HR_REPO` is private, set `HR_TOKEN` (the raw `install.sh` URL then needs the token too). User-data can be read from the cloud metadata service, so use a Resend key made for this server. In a Docker image, cron only runs if the container runs it.
+Options: `HR_TIME` (run time), `HR_TEST=1` (test email), `HR_REPO` (`owner/repo`, default `mikedatsko/hardenreport`), `HR_REF`, `HR_TOKEN` (private repo), `HR_SOURCE_URL` (own tarball), `HR_SHA256`. The three variables `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` are mandatory: set them as secrets or env vars of your platform. If one is missing, the script stops with an error. `HR_SHA256` is the hash of the tarball you download. GitHub makes its tarballs on demand, and the hash can change, so for strict checks host your own tarball (`HR_SOURCE_URL`). The script stops if `apt` or the download fails. If `HR_REPO` is private, set `HR_TOKEN` (the raw `install.sh` URL then needs the token too). User-data can be read from the cloud metadata service, so use a Resend key made for this server. In a Docker image, cron only runs if the container runs it.
+
+## Environment variables
+
+Read by `install.sh` (set them in the shell, the user-data, or the platform secrets):
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `RESEND_API_KEY` | yes | none | Resend API key (`re_...`). Needs "Sending access". Use one key per server. |
+| `MAIL_FROM` | yes | none | Sender, for example `Security <sec@example.com>`. The domain must be verified in Resend. |
+| `MAIL_TO` | yes | none | Recipient. Exactly one address. |
+| `HR_TIME` | no | `06:00` | Daily run time, `HH:MM`, server time. |
+| `HR_TEST` | no | `0` | `1` sends a test email at the end of the install. |
+| `HR_REPO` | no | `mikedatsko/hardenreport` | GitHub `owner/repo` to download the scripts from. Not used when the scripts are next to `install.sh`. |
+| `HR_REF` | no | `main` | Branch, tag or commit to download. Pin a tag or commit for repeatable installs. |
+| `HR_TOKEN` | no | none | GitHub token (read-only) for a private repo. |
+| `HR_SOURCE_URL` | no | none | Direct URL of a `.tar.gz` of this folder. Replaces `HR_REPO` and `HR_REF`. |
+| `HR_SHA256` | no | none | Expected SHA-256 of the download. The install stops if it differs. |
+
+Read at run time from `/etc/security-report.env` (written by the installer, mode 600):
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `RESEND_API_KEY` | yes | none | Same as above. |
+| `MAIL_FROM` | yes | none | Same as above. |
+| `MAIL_TO` | yes | none | Same as above. |
+| `RESEND_API_URL` | no | `https://api.resend.com/emails` | Resend endpoint. Add the line by hand to change it. |
+
+Internal (do not set): `HR_LOGGING` (stops `install.sh` from starting its log twice).
+`setup-security.sh` also reads `RESEND_API_KEY`, `MAIL_FROM` and `MAIL_TO` from the
+environment; without them and with a terminal, it asks. `audit.sh` reads no
+environment variables (it uses options, see below).
 
 ## Set up by hand on a server
 
